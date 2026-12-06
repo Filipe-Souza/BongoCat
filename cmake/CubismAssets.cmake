@@ -28,8 +28,12 @@ function(bongo_cat_stage_cubism_assets target)
       "${BONGO_CAT_CUBISM_SDK}/Framework/src/Rendering/OpenGL/Shaders/Standard"
       "$<TARGET_FILE_DIR:${target}>/FrameworkShaders")
   if(UNIX AND NOT APPLE)
+    # COMPONENT Runtime is required: CPack packages only the Runtime component
+    # (see Packaging.cmake CPACK_INSTALL_CMAKE_PROJECTS), so without it the
+    # shaders are installed to the Unspecified component and dropped from the
+    # packaged archive, leaving the renderer unable to load its shaders.
     install(DIRECTORY
       "${CUBISM_FRAMEWORK_PATH}/src/Rendering/OpenGL/Shaders/Standard/"
-      DESTINATION assets/FrameworkShaders)
+      DESTINATION assets/FrameworkShaders COMPONENT Runtime)
   endif()
 endfunction()
