@@ -14,8 +14,8 @@ endforeach()
 
 add_library(Live2DCubismCore STATIC IMPORTED GLOBAL)
 if(WIN32)
-  if(MSVC_VERSION LESS 1930 OR MSVC_VERSION GREATER_EQUAL 1950)
-    message(FATAL_ERROR "Cubism Windows build requires Visual Studio 2022")
+  if(MSVC_VERSION LESS 1930)
+    message(FATAL_ERROR "Cubism Windows build requires the MSVC v143 toolset (Visual Studio 2022 or newer)")
   endif()
   set(CUBISM_CORE_LIBRARY
     "${CUBISM_CORE_PATH}/lib/windows/x86_64/143/Live2DCubismCore_MT.lib")
