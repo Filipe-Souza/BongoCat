@@ -144,9 +144,13 @@ jobs:
       - name: Test Windows release
         if: runner.os == 'Windows'
         shell: pwsh
+        # Use ctest's long option --exclude-regex (not -E): test-windows.ps1 is a
+        # PowerShell script, and a single-dash -E is captured by PowerShell
+        # parameter binding (ambiguous with -ErrorAction/-ErrorVariable) instead
+        # of being forwarded to ctest. A --long token passes through as a value.
         run: >-
           & ./.github/scripts/test-windows.ps1
-          ctest --test-dir build -C Release --output-on-failure -E '^core$'
+          ctest --test-dir build -C Release --output-on-failure --exclude-regex '^core$'
 
       - name: Test Unix release
         if: runner.os != 'Windows'
