@@ -1,0 +1,132 @@
+name: Build Unix (Cubism renderer)
+
+# Full Live2D renderer builds for Linux x64 and macOS arm64 — the Unix
+# counterpart to build-windows-cubism.yml. Both link Live2D's proprietary
+# Cubism Core (downloaded at build time, never committed) so the built app
+# actually renders the cat. Redistribution of the result is governed by
+# Live2D's Cubism SDK license; its LICENSE/NOTICE are uploaded with each
+# artifact.
+#
+# Manual trigger only (each job fetches a ~27 MB proprietary SDK). Run from the
+# Actions tab or: gh workflow run build-unix-cubism.yml --ref main
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-unix-cubism-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CUBISM_SDK_URL: https://cubism.live2d.com/sdk-native/bin/CubismSdkForNative-5-r.5.zip
+  GLEW_URL: https://github.com/nigels-com/glew/releases/download/glew-2.2.0/glew-2.2.0.zip
+
+jobs:
+  linux:
+    name: build / linux-x64 (renderer)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v5
+
+      - name: Install X11 / OpenGL / GLU development packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1-mesa-dev libglu1-mesa-dev \
+            libx11-dev libxi-dev libxfixes-dev libxext-dev
+
+      - name: Fetch Live2D Cubism SDK for Native + GLEW
+        run: |
+          curl -L --retry 3 --fail -o sdk.zip "$CUBISM_SDK_URL"
+          mkdir -p sdk-extract vendor && unzip -q sdk.zip -d sdk-extract
+          mv sdk-extract/CubismSdkForNative-* vendor/CubismSdkForNative
+          curl -L --retry 3 --fail -o glew.zip "$GLEW_URL"
+          mkdir -p glew-extract vendor/CubismSdkForNative/Samples/OpenGL/thirdParty
+          unzip -q glew.zip -d glew-extract
+          mv glew-extract/glew-2.2.0 vendor/CubismSdkForNative/Samples/OpenGL/thirdParty/glew
+          test -f vendor/CubismSdkForNative/Core/lib/linux/x86_64/libLive2DCubismCore.a
+          test -f vendor/CubismSdkForNative/Samples/OpenGL/thirdParty/glew/build/cmake/CMakeLists.txt
+
+      - name: Configure (Cubism required)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBONGO_CAT_REQUIRE_CUBISM=ON -DBUILD_TESTING=OFF
+
+      - name: Build
+        # Only the app target: pulls glew_s (static) + Framework, and avoids the
+        # optional GLEW *shared* lib (its link needs system GL/X libs on the link
+        # line and is not needed by the app).
+        run: cmake --build build --target bongo_cat --parallel
+
+      - name: Package (CPack TGZ) + verify renderer
+        run: |
+          strings build/BongoCat | grep -q 'Live2D Cubism SDK Core' \
+            || { echo "Renderer check failed: Cubism Core not in binary"; exit 1; }
+          ( cd build && cpack )
+          cp vendor/CubismSdkForNative/LICENSE.md build/dist/Live2D-Cubism-SDK-LICENSE.md
+          cp vendor/CubismSdkForNative/NOTICE.md  build/dist/Live2D-Cubism-SDK-NOTICE.md
+          echo "=== dist ==="; ls -la build/dist
+
+      - name: Upload renderer package
+        uses: actions/upload-artifact@v7
+        with:
+          name: BongoCat-linux-x64-cubism
+          path: |
+            build/dist/*.tar.gz
+            build/dist/*.sha256
+            build/dist/Live2D-Cubism-SDK-*.md
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+  macos:
+    name: build / macos-arm64 (renderer)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v5
+
+      - name: Fetch Live2D Cubism SDK for Native + GLEW
+        run: |
+          curl -L --retry 3 --fail -o sdk.zip "$CUBISM_SDK_URL"
+          mkdir -p sdk-extract vendor && unzip -q sdk.zip -d sdk-extract
+          mv sdk-extract/CubismSdkForNative-* vendor/CubismSdkForNative
+          curl -L --retry 3 --fail -o glew.zip "$GLEW_URL"
+          mkdir -p glew-extract vendor/CubismSdkForNative/Samples/OpenGL/thirdParty
+          unzip -q glew.zip -d glew-extract
+          mv glew-extract/glew-2.2.0 vendor/CubismSdkForNative/Samples/OpenGL/thirdParty/glew
+          test -f vendor/CubismSdkForNative/Core/lib/macos/arm64/libLive2DCubismCore.a
+          test -f vendor/CubismSdkForNative/Samples/OpenGL/thirdParty/glew/build/cmake/CMakeLists.txt
+
+      - name: Configure (Cubism required, arm64)
+        # Cubism.cmake selects the Core lib for the first OSX arch, and only one
+        # arch's lib is linkable, so this is an arm64-only build (not universal).
+        run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBONGO_CAT_REQUIRE_CUBISM=ON
+          -DBUILD_TESTING=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Build
+        run: cmake --build build --target bongo_cat --parallel
+
+      - name: Package (CPack ZIP of the .app) + verify renderer
+        run: |
+          strings build/BongoCat.app/Contents/MacOS/BongoCat | grep -q 'Live2D Cubism SDK Core' \
+            || { echo "Renderer check failed: Cubism Core not in binary"; exit 1; }
+          ( cd build && cpack )
+          cp vendor/CubismSdkForNative/LICENSE.md build/dist/Live2D-Cubism-SDK-LICENSE.md
+          cp vendor/CubismSdkForNative/NOTICE.md  build/dist/Live2D-Cubism-SDK-NOTICE.md
+          echo "=== dist ==="; ls -la build/dist
+
+      - name: Upload renderer package
+        uses: actions/upload-artifact@v7
+        with:
+          name: BongoCat-macos-arm64-cubism
+          path: |
+            build/dist/*.zip
+            build/dist/*.sha256
+            build/dist/Live2D-Cubism-SDK-*.md
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
