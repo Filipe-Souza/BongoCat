@@ -1,0 +1,108 @@
+name: Build Windows (Cubism renderer)
+
+# Full Live2D renderer build for Windows x64 (MSVC / Visual Studio 2022).
+#
+# Unlike the diagnostic workflows, this links Live2D's proprietary Cubism Core,
+# so the built BongoCat.exe actually renders the cat. The Cubism SDK for Native
+# (and its required GLEW third-party dependency) are DOWNLOADED at build time —
+# they are never committed to the repo. Redistribution of the resulting binary
+# is governed by Live2D's Cubism SDK license; its LICENSE/NOTICE are uploaded
+# alongside the artifact.
+#
+# Manual trigger only (it fetches a ~27 MB proprietary SDK each run); run it
+# from the Actions tab or: gh workflow run build-windows-cubism.yml --ref main
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-cubism-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build / windows-x64 (renderer)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v5
+
+      - name: Fetch Live2D Cubism SDK for Native + GLEW
+        run: |
+          # Cubism SDK for Native (proprietary Core; CMake auto-detects it at
+          # vendor/CubismSdkForNative/Core/include/Live2DCubismCore.h).
+          curl.exe -L --retry 3 --fail -o sdk.zip `
+            https://cubism.live2d.com/sdk-native/bin/CubismSdkForNative-5-r.5.zip
+          Expand-Archive -Path sdk.zip -DestinationPath sdk-extract -Force
+          New-Item -ItemType Directory -Force -Path vendor | Out-Null
+          $sdk = Get-ChildItem sdk-extract -Directory | Select-Object -First 1
+          Move-Item $sdk.FullName vendor/CubismSdkForNative
+          # GLEW 2.2.0 — the SDK ships Samples/OpenGL/thirdParty empty, but
+          # cmake/Cubism.cmake builds glew_s from there and links it into Framework.
+          curl.exe -L --retry 3 --fail -o glew.zip `
+            https://github.com/nigels-com/glew/releases/download/glew-2.2.0/glew-2.2.0.zip
+          Expand-Archive -Path glew.zip -DestinationPath glew-extract -Force
+          $thirdParty = "vendor/CubismSdkForNative/Samples/OpenGL/thirdParty"
+          New-Item -ItemType Directory -Force -Path $thirdParty | Out-Null
+          $glew = Get-ChildItem glew-extract -Directory | Select-Object -First 1
+          Move-Item $glew.FullName "$thirdParty/glew"
+          # Fail early if the layout the build needs is not present.
+          foreach ($p in @(
+            "vendor/CubismSdkForNative/Core/include/Live2DCubismCore.h",
+            "vendor/CubismSdkForNative/Core/lib/windows/x86_64/143/Live2DCubismCore_MT.lib",
+            "$thirdParty/glew/build/cmake/CMakeLists.txt")) {
+            if (-not (Test-Path $p)) { throw "Missing required SDK path: $p" }
+          }
+
+      - name: Configure (Visual Studio 2022, x64, Cubism required)
+        # BONGO_CAT_REQUIRE_CUBISM=ON makes CMake fail loudly if the Cubism SDK
+        # is not detected, instead of silently falling back to the diagnostic
+        # backend. Warnings-as-errors is intentionally left off: the third-party
+        # Cubism Framework is compiled from source and is not warning-clean.
+        run: cmake -S . -B build -A x64 -DBONGO_CAT_REQUIRE_CUBISM=ON -DBUILD_TESTING=OFF
+
+      - name: Build release
+        run: >-
+          & ./.github/scripts/build-windows.ps1
+          cmake --build build --config Release --parallel 2
+
+      - name: Package
+        run: cmake --build build --config Release --target package
+
+      - name: Verify renderer and stage license notices
+        run: |
+          $zip = Get-ChildItem build/dist -Filter *.zip | Select-Object -First 1
+          if (-not $zip) { throw "No release archive was produced" }
+          Write-Host "Package: $($zip.Name)"
+          # Confirm the exe embeds the Live2D Cubism Core (i.e. it is the real
+          # renderer, not the diagnostic backend).
+          Expand-Archive -Path $zip.FullName -DestinationPath verify -Force
+          $exe = Get-ChildItem verify -Recurse -Filter BongoCat.exe | Select-Object -First 1
+          if (-not $exe) { throw "BongoCat.exe not found in package" }
+          $bytes = [System.IO.File]::ReadAllBytes($exe.FullName)
+          $text = [System.Text.Encoding]::ASCII.GetString($bytes)
+          if ($text -notlike '*Live2D Cubism SDK Core*') {
+            throw "Renderer check failed: Cubism Core not embedded in BongoCat.exe"
+          }
+          Write-Host "Renderer confirmed: Live2D Cubism Core is embedded."
+          # Ship the Live2D SDK license notices with the artifact.
+          Copy-Item vendor/CubismSdkForNative/LICENSE.md build/dist/Live2D-Cubism-SDK-LICENSE.md
+          Copy-Item vendor/CubismSdkForNative/NOTICE.md  build/dist/Live2D-Cubism-SDK-NOTICE.md
+
+      - name: Upload renderer package
+        uses: actions/upload-artifact@v7
+        with:
+          name: BongoCat-windows-x64-cubism
+          path: |
+            build/dist/*.zip
+            build/dist/*.sha256
+            build/dist/Live2D-Cubism-SDK-*.md
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
